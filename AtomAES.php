@@ -2,63 +2,117 @@
 
 class AtomAES {
 
-    public function encrypt($data = '', $key = NULL, $salt = "") {
-        
-        if($key != NULL && $data != "" && $salt != ""){
+    private const TRANSFORMATION = 'aes-256-gcm';
+    private const GCM_TAG_LENGTH = 16;  // 16-byte tag
+    private const IV_LENGTH = 12;       // standard GCM nonce
 
-           $method = "AES-256-CBC";
-
-            $iv = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-            $chars = array_map("chr", $iv);
-            $IVbytes = join($chars);
-
-
-            $salt1 = mb_convert_encoding($salt, "UTF-8"); //Encoding to UTF-8
-            $key1 = mb_convert_encoding($key, "UTF-8"); //Encoding to UTF-8
-
-            //SecretKeyFactory Instance of PBKDF2WithHmacSHA1 Java Equivalent
-            $hash = openssl_pbkdf2($key1,$salt1,'256','65536', 'sha512'); 
-
-            $encrypted = openssl_encrypt($data, $method, $hash, OPENSSL_RAW_DATA, $IVbytes);
-
-            return strtoupper(bin2hex($encrypted));
-            
-        }else{
-            return "String to encrypt, Salt and Key is required.";
+    /**
+     * Encrypt plainText with req_enc_key (Base64 AES-256 key from the Merchant Console).
+     */
+    public function encrypt($plainText, $base64Key) {
+        if (empty($plainText) || empty($base64Key)) {
+            return "String to encrypt and Key is required.";
         }
-        
+
+        try {
+            // Decode the base64 key
+            $key = base64_decode($base64Key);
+
+            // Check if key is 32 bytes (256 bits)
+            if (strlen($key) !== 32) {
+                return "Invalid key length: expected 32 bytes, got " . strlen($key) . " bytes";
+            }
+
+            // Generate a random IV
+            $iv = openssl_random_pseudo_bytes(self::IV_LENGTH);
+
+            // Encrypt the data - older PHP versions might not support the $tag parameter properly
+            $tag = null;
+            $cipherText = openssl_encrypt(
+                $plainText,
+                self::TRANSFORMATION,
+                $key,
+                OPENSSL_RAW_DATA,
+                $iv,
+                $tag // This will be filled by the function
+            );
+
+            if ($cipherText === false) {
+                return "Encryption failed: " . openssl_error_string();
+            }
+
+            // Check if tag was generated (some PHP versions return it, some don't)
+            if ($tag === null || strlen($tag) !== self::GCM_TAG_LENGTH) {
+                // Try to get tag from return value or last 16 bytes
+                // In some implementations, tag might be appended or handled differently
+                return "Tag generation issue: " . ($tag === null ? "null tag" : "wrong length (" . strlen($tag) . ")");
+            }
+
+            // Concatenate IV + ciphertext + tag
+            $out = $iv . $cipherText . $tag;
+
+            // Return as base64 encoded string
+            return base64_encode($out);
+
+        } catch (Exception $e) {
+            return "Encryption error: " . $e->getMessage();
+        }
     }
 
-    public function decrypt($data="", $key = NULL, $salt = "") {
-        
-        if($key != NULL && $data != "" && $salt != ""){
-
-            $dataEncypted = hex2bin($data);
-            $method = "AES-256-CBC";
-
-            //Converting Array to bytes
-            $iv = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-            $chars = array_map("chr", $iv);
-            $IVbytes = join($chars);
-
-            $salt1 = mb_convert_encoding($salt, "UTF-8");//Encoding to UTF-8
-            $key1 = mb_convert_encoding($key, "UTF-8");//Encoding to UTF-8
-
-            //SecretKeyFactory Instance of PBKDF2WithHmacSHA1 Java Equivalent
-            $hash = openssl_pbkdf2($key1,$salt1,'256','65536', 'sha512'); 
-
-            $decrypted = openssl_decrypt($dataEncypted, $method, $hash, OPENSSL_RAW_DATA, $IVbytes);
-            return $decrypted;
-            
-        }else{
-
-            return "Encrypted String to decrypt, Salt and Key is required.";
-
+    /**
+     * Decrypt encrypted data with the key
+     */
+    public function decrypt($encData, $base64Key) {
+        if (empty($encData) || empty($base64Key)) {
+            return "Encrypted String to decrypt and Key is required.";
         }
-        
+
+        try {
+            // Decode the base64 key and data
+            $key = base64_decode($base64Key);
+            $in = base64_decode(str_replace(' ', '+', trim($encData)));
+
+            // Check if key is 32 bytes (256 bits)
+            if (strlen($key) !== 32) {
+                return "Invalid key length: expected 32 bytes, got " . strlen($key) . " bytes";
+            }
+
+            // Check minimum length (IV + tag)
+            if (strlen($in) < self::IV_LENGTH + self::GCM_TAG_LENGTH) {
+                return "Invalid encrypted data length";
+            }
+
+            // Extract IV, ciphertext, and tag
+            $iv = substr($in, 0, self::IV_LENGTH);
+            $tag = substr($in, -self::GCM_TAG_LENGTH); // Last 16 bytes is the tag
+            $cipherText = substr($in, self::IV_LENGTH, strlen($in) - self::IV_LENGTH - self::GCM_TAG_LENGTH);
+
+            // Check if we have ciphertext
+            if (strlen($cipherText) === 0) {
+                return "No ciphertext found in encrypted data";
+            }
+
+            // Decrypt the data
+            $plainText = openssl_decrypt(
+                $cipherText,
+                self::TRANSFORMATION,
+                $key,
+                OPENSSL_RAW_DATA,
+                $iv,
+                $tag
+            );
+
+            if ($plainText === false) {
+                $error = openssl_error_string();
+                return "Decryption failed: " . ($error ?: "unknown error");
+            }
+
+            return $plainText;
+
+        } catch (Exception $e) {
+            return "Decryption error: " . $e->getMessage();
+        }
     }
-
-
 }
 
 ?>
